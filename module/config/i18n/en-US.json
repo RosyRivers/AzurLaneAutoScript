@@ -797,18 +797,18 @@
       "event_20240425_cn": "Heart-Linking Harmony",
       "event_20240521_cn": "Light of the Martyrium Rerun",
       "event_20240725_cn": "Interlude of Illusions",
-      "event_20240815_cn": "Windborne Steel Wings Rerun",
+      "event_20240815_cn": "Windborne Steel Wings",
       "event_20240829_cn": "Whence Flowers Bear No Fruit",
-      "event_20240912_cn": "Ode of Everblooming Crimson Rerun",
+      "event_20240912_cn": "Ode of Everblooming Crimson",
       "event_20241024_cn": "Tempesta and the Sleeping Sea",
       "event_20241121_cn": "Dangerous Inventions Incoming",
-      "event_20241219_cn": "Substellar Crepuscule Rerun",
-      "event_20250227_cn": "Paradiso of Shackled Light Rerun",
+      "event_20241219_cn": "Substellar Crepuscule",
+      "event_20250227_cn": "Paradiso of Shackled Light",
       "event_20250424_cn": "Toward Tulipa’s Seas Rerun",
-      "event_20250520_cn": "A Rose on the High Tower Rerun",
+      "event_20250520_cn": "A Rose on the High Tower",
       "event_20250724_cn": "The Alchemist and the Tower of Horizons",
-      "event_20250814_cn": "Secrets of the Abyss Rerun",
-      "event_20250912_cn": "A Dance for Amahara Above Rerun",
+      "event_20250814_cn": "Secrets of the Abyss",
+      "event_20250912_cn": "A Dance for Amahara Above",
       "event_20251023_cn": "Tempesta and Islas de Libertád",
       "event_20251218_cn": "A Note Through the Firmament",
       "event_20260226_cn": "Springtide Inn Online",
@@ -818,7 +818,9 @@
       "event_20260625_cn": "Miracle by Midnight",
       "event_20260813_cn": "Depths of the Astrarium",
       "event_20260908_cn": "Tales of the Paranormal",
+      "event_20261008_cn": "Capsule Rerun",
       "event_20261022_cn": "Tempesta and the Corridor of Fog",
+      "event_20261203_cn": "Capsule Rerun",
       "raid_20200624": "Air Raid Drills with Essex Rerun",
       "raid_20210708": "Cross Wave rerun",
       "raid_20220127": "Mystery Investigation",
@@ -1479,37 +1481,37 @@
   "ControlExpOverflow": {
     "_info": {
       "name": "Control EXP Overflow Settings",
-      "help": "Control waste amount of EXP on a specific book tier to save on time\nFor example, if remain = 1100, use ColorT3_Exp despite losing out on 100 EXP"
+      "help": ""
     },
     "Enable": {
-      "name": "Enable",
-      "help": "Disable for no overflow across all tiers\nOtherwise enable then set specific tier's overflow for customization"
+      "name": "Prevent EXP Overflow",
+      "help": "Control waste amount of EXP on a specific book tier to save on time\nFor example, if remain = 1100, use ColorT3_Exp despite losing out on 100 EXP\nDisable for no overflow across all tiers, otherwise enable then set specific tier's overflow for customization"
     },
     "T4Allow": {
       "name": "T4 Overflow Allow",
-      "help": "0 ~ any positive integer"
+      "help": ""
     },
     "T3Allow": {
       "name": "T3 Overflow Allow",
-      "help": "0 ~ any positive integer"
+      "help": ""
     },
     "T2Allow": {
       "name": "T2 Overflow Allow",
-      "help": "0 ~ any positive integer"
+      "help": ""
     },
     "T1Allow": {
       "name": "T1 Overflow Allow",
-      "help": "0 ~ any positive integer"
+      "help": ""
     }
   },
   "AddNewStudent": {
     "_info": {
       "name": "Level Skills",
-      "help": "When there is a vacant position in the Tactical Academy, the 1st slot ship girl in dock will be assigned as a student and improve any non-max level skill"
+      "help": ""
     },
     "Enable": {
-      "name": "Enable",
-      "help": ""
+      "name": "Level Skills",
+      "help": "When there is a vacant position in the Tactical Academy, the 1st slot ship girl in dock will be assigned as a student and improve any non-max level skill"
     },
     "Favorite": {
       "name": "Only Favorite Ships",
