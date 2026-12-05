@@ -1,0 +1,158 @@
+name: Sync Upstream Master
+
+on:
+  schedule:
+    # 每天北京时间 10:00 (UTC 02:00) 自动检测一次上游 master 更新
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-master
+  cancel-in-progress: false
+
+jobs:
+  sync-and-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: codex/4k-resolution
+          fetch-depth: 0
+          # 默认使用内置 GITHUB_TOKEN（无需配置 Secret）；
+          # 如果未来上游修改了 .github/workflows/，可配置带 workflow 权限的 SYNC_PAT
+          token: ${{ secrets.SYNC_PAT || github.token }}
+
+      - name: Sync upstream master and merge into codex/4k-resolution
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          UPSTREAM_URL="https://github.com/LmeSzinc/AzurLaneAutoScript.git"
+          UPSTREAM_BRANCH="master"
+          TARGET_MASTER_BRANCH="master"
+          TARGET_FEATURE_BRANCH="codex/4k-resolution"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "$UPSTREAM_URL"
+          else
+            git remote add upstream "$UPSTREAM_URL"
+          fi
+
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          git fetch --no-tags origin "$TARGET_MASTER_BRANCH" "$TARGET_FEATURE_BRANCH"
+
+          UPSTREAM_SHA=$(git rev-parse "upstream/$UPSTREAM_BRANCH")
+          UPSTREAM_SHORT=$(git rev-parse --short "upstream/$UPSTREAM_BRANCH")
+          ORIGIN_MASTER_SHA=$(git rev-parse "origin/$TARGET_MASTER_BRANCH")
+
+          MASTER_UPDATED=false
+          NEW_COMMITS=""
+
+          if [ "$ORIGIN_MASTER_SHA" != "$UPSTREAM_SHA" ]; then
+            if git merge-base --is-ancestor "origin/$TARGET_MASTER_BRANCH" "upstream/$UPSTREAM_BRANCH"; then
+              NEW_COMMITS=$(git log -n 50 --oneline "$ORIGIN_MASTER_SHA..$UPSTREAM_SHA")
+              echo "Fast-forwarding origin/$TARGET_MASTER_BRANCH to upstream/$UPSTREAM_BRANCH ($UPSTREAM_SHORT)..."
+              git push origin "refs/remotes/upstream/$UPSTREAM_BRANCH:refs/heads/$TARGET_MASTER_BRANCH"
+              MASTER_UPDATED=true
+            else
+              {
+                echo "### Sync Failed: origin/$TARGET_MASTER_BRANCH Diverged"
+                echo ""
+                echo "\`origin/$TARGET_MASTER_BRANCH\` (\`$ORIGIN_MASTER_SHA\`) is not an ancestor of \`upstream/$UPSTREAM_BRANCH\` (\`$UPSTREAM_SHA\`)."
+                echo "Refusing to force-push \`$TARGET_MASTER_BRANCH\`. Please inspect and reconcile manually."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::origin/$TARGET_MASTER_BRANCH diverged from upstream/$UPSTREAM_BRANCH; refusing to force-push."
+              exit 1
+            fi
+          else
+            echo "origin/$TARGET_MASTER_BRANCH is already up to date with upstream/$UPSTREAM_BRANCH ($UPSTREAM_SHORT)."
+          fi
+
+          git checkout -B "$TARGET_FEATURE_BRANCH" "origin/$TARGET_FEATURE_BRANCH"
+
+          if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            {
+              echo "### Sync Complete"
+              echo ""
+              if [ "$MASTER_UPDATED" = true ]; then
+                echo "- \`origin/$TARGET_MASTER_BRANCH\` updated to \`$UPSTREAM_SHORT\`."
+                echo "- \`origin/$TARGET_FEATURE_BRANCH\` already contains all commits from \`upstream/$UPSTREAM_BRANCH\`."
+                echo ""
+                echo "#### Synced Upstream Commits"
+                echo '```'
+                echo "$NEW_COMMITS"
+                echo '```'
+              else
+                echo "No new commits on \`upstream/$UPSTREAM_BRANCH\`. Both \`$TARGET_MASTER_BRANCH\` and \`$TARGET_FEATURE_BRANCH\` are up to date (\`$UPSTREAM_SHORT\`)."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Nothing to merge into $TARGET_FEATURE_BRANCH."
+            exit 0
+          fi
+
+          PENDING_COMMITS=$(git log -n 50 --oneline "HEAD..upstream/$UPSTREAM_BRANCH")
+          echo "Merging upstream/$UPSTREAM_BRANCH ($UPSTREAM_SHORT) into $TARGET_FEATURE_BRANCH..."
+
+          if git merge --no-edit -m "Merge upstream/$UPSTREAM_BRANCH ($UPSTREAM_SHORT) into $TARGET_FEATURE_BRANCH" "upstream/$UPSTREAM_BRANCH"; then
+            git push origin "HEAD:refs/heads/$TARGET_FEATURE_BRANCH"
+            {
+              echo "### Sync & Merge Succeeded"
+              echo ""
+              echo "- \`origin/$TARGET_MASTER_BRANCH\`: synced to \`$UPSTREAM_SHORT\`"
+              echo "- \`origin/$TARGET_FEATURE_BRANCH\`: merged \`upstream/$UPSTREAM_BRANCH\` successfully"
+              echo ""
+              echo "#### Merged Commits"
+              echo '```'
+              echo "$PENDING_COMMITS"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Successfully merged and pushed $TARGET_FEATURE_BRANCH."
+          else
+            CONFLICT_FILES=$(git diff --name-only --diff-filter=U || true)
+            STATUS_OUTPUT=$(git status --short || true)
+            git merge --abort || true
+
+            {
+              echo "### Merge Conflict Detected"
+              echo ""
+              echo "- \`origin/$TARGET_MASTER_BRANCH\`: synced to \`$UPSTREAM_SHORT\`"
+              echo "- \`origin/$TARGET_FEATURE_BRANCH\`: **merge failed due to conflicts**"
+              echo ""
+              echo "#### Conflicted Files"
+              echo '```'
+              echo "${CONFLICT_FILES:-<unable to determine>}"
+              echo '```'
+              echo ""
+              echo "#### Pending Upstream Commits"
+              echo '```'
+              echo "$PENDING_COMMITS"
+              echo '```'
+              echo ""
+              echo "#### How to Resolve Locally"
+              echo '```bash'
+              echo "git fetch upstream"
+              echo "git fetch origin"
+              echo "git checkout $TARGET_FEATURE_BRANCH"
+              echo "git pull origin $TARGET_FEATURE_BRANCH"
+              echo "git merge upstream/$UPSTREAM_BRANCH"
+              echo "# Resolve conflicts, then:"
+              echo "git add ."
+              echo "git commit"
+              echo "git push origin $TARGET_FEATURE_BRANCH"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            echo "Conflicted files:"
+            echo "$CONFLICT_FILES"
+            echo "Git status:"
+            echo "$STATUS_OUTPUT"
+            echo "::error::Merge conflict when merging upstream/$UPSTREAM_BRANCH ($UPSTREAM_SHORT) into $TARGET_FEATURE_BRANCH. See Job Summary for conflicted files."
+            exit 1
+          fi
