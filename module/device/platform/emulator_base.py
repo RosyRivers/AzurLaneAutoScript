@@ -114,13 +114,26 @@ class EmulatorInstanceBase:
         Returns:
             int: Instance ID, or None if this is not a MuMu 12 instance
         """
-        res = re.search(r'MuMuPlayer(?:Global)?-12.0-(\d+)', self.name)
+        return self.mumu12_name_to_id(self.name)
+
+    @staticmethod
+    def mumu12_name_to_id(name):
+        """
+        Args:
+            name (str): MuMu 12 instance name, such as MuMuPlayer-15.0-2
+
+        Returns:
+            int: Instance ID, or None if this is not a MuMu 12 instance name
+        """
+        if not name:
+            return None
+        res = re.search(r'MuMuPlayer(?:Global)?-12.0-(\d+)', name)
         if res:
             return int(res.group(1))
-        res = re.search(r'MuMuPlayer(?:Global)?-15.0-(\d+)', self.name)
+        res = re.search(r'MuMuPlayer(?:Global)?-15.0-(\d+)', name)
         if res:
             return int(res.group(1))
-        res = re.search(r'YXArkNights-12.0-(\d+)', self.name)
+        res = re.search(r'YXArkNights-12.0-(\d+)', name)
         if res:
             return int(res.group(1))
 

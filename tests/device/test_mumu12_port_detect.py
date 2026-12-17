@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -8,7 +9,9 @@ import pytest
 
 from module.device.connection import Connection
 from module.device.connection_attr import ConnectionAttr
+from module.device.platform.emulator_base import EmulatorInstanceBase
 from module.device.platform.platform_base import EmulatorInfo, PlatformBase
+from module.map.map_grids import SelectedGrids
 
 
 if sys.platform != 'win32':
@@ -20,6 +23,9 @@ from module.device.platform.platform_windows import PlatformWindows
 
 class DummyMuMuPlatform(PlatformWindows):
     """Lightweight PlatformWindows harness without real ADB or registry calls."""
+
+    # Disable MuMuManager result cache by default, tests change fake results between calls
+    _mumu12_info_ttl = 0
 
     def __init__(
         self,
@@ -296,3 +302,166 @@ def test_adb_connect_recovers_on_10061_via_mumu12_detection():
     assert p.config.Emulator_Serial == '127.0.0.1:25664'
     assert p.adb_client.connect.call_args_list[0][0] == ('127.0.0.1:16448',)
     assert p.adb_client.connect.call_args_list[1][0] == ('127.0.0.1:25664',)
+
+
+def _fake_mumu_emu(info):
+    fake_emu = MagicMock(spec=Emulator)
+    fake_emu.path = 'D:/MuMu/nx_main/MuMuNxMain.exe'
+    fake_emu.get_mumu12_instances_info.return_value = info
+    return fake_emu
+
+
+def test_mumu12_name_to_id():
+    assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayer-15.0-2') == 2
+    assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayer-12.0-1') == 1
+    assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayerGlobal-12.0-3') == 3
+    assert EmulatorInstanceBase.mumu12_name_to_id('YXArkNights-12.0-4') == 4
+    assert EmulatorInstanceBase.mumu12_name_to_id('Pie64') is None
+    assert EmulatorInstanceBase.mumu12_name_to_id('') is None
+    assert EmulatorInstanceBase.mumu12_name_to_id(None) is None
+    inst = EmulatorInstance(serial='', name='MuMuPlayer-15.0-2', path='D:/MuMu/nx_main/MuMuNxMain.exe')
+    assert inst.MuMuPlayer12_id == 2
+
+
+def test_detect_mumu12_serial_writes_config_when_serial_already_correct():
+    fake_emu = _fake_mumu_emu({
+        2: {'index': 2, 'serial': '127.0.0.1:16448', 'is_android_started': True, 'is_process_started': True},
+    })
+    p = DummyMuMuPlatform(serial='127.0.0.1:16448', mumu_emus=[fake_emu])
+    # In-memory serial is already right, but config still holds the stale port
+    p.config.Emulator_Serial = '127.0.0.1:25664'
+    assert p.detect_mumu12_serial(write_config=True) == '127.0.0.1:16448'
+    assert p.serial == '127.0.0.1:16448'
+    assert p.config.Emulator_Serial == '127.0.0.1:16448'
+
+
+def test_mumu12_manager_info_is_cached_within_ttl():
+    fake_emu = _fake_mumu_emu({
+        2: {'index': 2, 'serial': '127.0.0.1:25664', 'is_android_started': True, 'is_process_started': True},
+    })
+    p = DummyMuMuPlatform(serial='127.0.0.1:16448', mumu_emus=[fake_emu])
+    p._mumu12_info_ttl = 60
+
+    assert p.detect_mumu12_serial(write_config=True) == '127.0.0.1:25664'
+    assert p.detect_mumu12_serial(write_config=True) == '127.0.0.1:25664'
+    assert fake_emu.get_mumu12_instances_info.call_count == 1
+
+    # Failures are cached as well, so a hanging MuMuManager is not waited for twice
+    fake_emu.get_mumu12_instances_info.return_value = {}
+    fake_emu._iter_mumu12_instances.return_value = []
+    p.mumu12_info_cache_clear()
+    assert p.detect_mumu12_serial(write_config=True) is None
+    assert p.detect_mumu12_serial(write_config=True) is None
+    assert fake_emu.get_mumu12_instances_info.call_count == 2
+
+    # Cache clear forces a new query
+    p.mumu12_info_cache_clear()
+    p.detect_mumu12_serial(write_config=True)
+    assert fake_emu.get_mumu12_instances_info.call_count == 3
+
+
+def test_adb_connect_10061_reuses_startup_detection():
+    """Connection.__init__ detection followed by adb_connect 10061 should spawn MuMuManager only once."""
+    fake_emu = _fake_mumu_emu({
+        2: {'index': 2, 'serial': '', 'is_android_started': False, 'is_process_started': False},
+    })
+    p = DummyMuMuPlatform(serial='127.0.0.1:16448', mumu_emus=[fake_emu])
+    p._mumu12_info_ttl = 60
+    p.list_device = MagicMock(return_value=SelectedGrids([]))
+    p.detect_device = MagicMock()
+    p.adb_brute_force_connect = MagicMock()
+    p.check_mumu_bridge_network = MagicMock()
+    p.adb_client.connect.return_value = 'cannot connect to 127.0.0.1:16448: (10061)'
+
+    assert p.detect_mumu12_serial(write_config=True) is None
+    from module.exception import EmulatorNotRunningError
+    with pytest.raises(EmulatorNotRunningError):
+        p.adb_connect(wait_device=False)
+    assert fake_emu.get_mumu12_instances_info.call_count == 1
+    assert p.serial == '127.0.0.1:16448'
+
+
+class _StartWatchHarness(DummyMuMuPlatform):
+    def __init__(self, instance_serial, serial, devices_by_serial, detect_results=None, **kwargs):
+        super().__init__(serial=serial, **kwargs)
+        self.__dict__['emulator_instance'] = EmulatorInstance(
+            serial=instance_serial, name='MuMuPlayer-15.0-2', path='D:/MuMu/nx_main/MuMuNxMain.exe')
+        self._devices_by_serial = devices_by_serial
+        self._detect_results = list(detect_results or [])
+        self.detect_calls = 0
+        self.shell_serials = []
+
+    def list_device(self):
+        return SelectedGrids([
+            SimpleNamespace(serial=s, status=st) for s, st in self._devices_by_serial.items()
+        ])
+
+    def detect_mumu12_serial(self, write_config=True, allow_auto_single=False):
+        self.detect_calls += 1
+        if self._detect_results:
+            result = self._detect_results.pop(0)
+            if result:
+                self._update_serial(result, write_config=write_config)
+            return result
+        return None
+
+    def adb_shell(self, cmd, timeout=10):
+        self.shell_serials.append(self.serial)
+        return 'pong'
+
+    def list_known_packages(self, show_log=True):
+        return ['com.bilibili.azurlane']
+
+
+@pytest.fixture
+def no_window(monkeypatch):
+    import module.device.platform.platform_windows as pw
+    monkeypatch.setattr(pw, 'get_focused_window', lambda: 0)
+    monkeypatch.setattr(pw, 'minimize_window', lambda hwnd: None)
+    monkeypatch.setattr(pw, 'flash_window', lambda hwnd, flash=True: None)
+    monkeypatch.setattr(pw, 'set_focus_window', lambda hwnd: None)
+    return pw
+
+
+def test_emulator_start_watch_syncs_serial_when_port_already_online(no_window):
+    # Config holds stale 25664, emulator came back online on 16448 right away
+    p = _StartWatchHarness(
+        instance_serial='127.0.0.1:16448',
+        serial='127.0.0.1:25664',
+        devices_by_serial={'127.0.0.1:16448': 'device'},
+    )
+    assert p.emulator_start_watch() is True
+    # adb commands must go to the online port, and config is written back
+    assert p.shell_serials and set(p.shell_serials) == {'127.0.0.1:16448'}
+    assert p.serial == '127.0.0.1:16448'
+    assert p.config.Emulator_Serial == '127.0.0.1:16448'
+    # No MuMuManager refresh was needed
+    assert p.detect_calls == 0
+
+
+def test_emulator_start_watch_does_not_write_stale_port_before_online(no_window, monkeypatch):
+    p = _StartWatchHarness(
+        instance_serial='127.0.0.1:16448',
+        serial='127.0.0.1:25664',
+        devices_by_serial={},
+        detect_results=[None],
+    )
+    # Bring 25664 online after the first MuMuManager refresh
+    original_detect = p.detect_mumu12_serial
+
+    def detect_then_online(write_config=True, allow_auto_single=False):
+        result = original_detect(write_config=write_config, allow_auto_single=allow_auto_single)
+        # Stale port must not have been written back while emulator is offline
+        assert p.config.Emulator_Serial == '127.0.0.1:25664'
+        assert p.serial == '127.0.0.1:25664'
+        # MuMu12 allocates a new port, the next refresh reports it
+        p._devices_by_serial = {'127.0.0.1:31000': 'device'}
+        p._detect_results = ['127.0.0.1:31000']
+        p.detect_mumu12_serial = original_detect
+        return result
+
+    p.detect_mumu12_serial = detect_then_online
+    assert p.emulator_start_watch() is True
+    assert p.serial == '127.0.0.1:31000'
+    assert p.config.Emulator_Serial == '127.0.0.1:31000'
+    assert set(p.shell_serials) == {'127.0.0.1:31000'}
