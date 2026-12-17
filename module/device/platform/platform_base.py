@@ -159,6 +159,34 @@ class PlatformBase(Connection, EmulatorManagerBase):
         # Search by serial
         select = instances.select(**search_args)
         if select.count == 0:
+            # Fallback for MuMu12 whose ADB port changed dynamically (e.g. 16448 <-> 25664)
+            is_mumu12_hint = (
+                emulator == 'MuMuPlayer12'
+                or (bool(path) and ('mumuplayer.exe' in path.lower() or 'mumunxmain.exe' in path.lower()))
+            )
+            if is_mumu12_hint and name:
+                fallback = instances.select(type='MuMuPlayer12', name=name)
+                if fallback.count > 1 and path:
+                    by_path = fallback.select(path=path)
+                    if by_path.count:
+                        fallback = by_path
+                if fallback.count == 1:
+                    instance = fallback[0]
+                    logger.hr('Emulator instance', level=2)
+                    logger.info(f'Found MuMu12 emulator instance by name: {instance}')
+                    return instance
+            instance_id = serial_to_id(serial)
+            if instance_id is not None:
+                fallback = instances.select(MuMuPlayer12_id=instance_id)
+                if fallback.count > 1 and path:
+                    by_path = fallback.select(path=path)
+                    if by_path.count:
+                        fallback = by_path
+                if fallback.count == 1:
+                    instance = fallback[0]
+                    logger.hr('Emulator instance', level=2)
+                    logger.info(f'Found MuMu12 emulator instance by id: {instance}')
+                    return instance
             logger.warning(f'No emulator instance with {search_args}, serial invalid')
             return None
         if select.count == 1:

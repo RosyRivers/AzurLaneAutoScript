@@ -177,7 +177,17 @@ class ConnectionAttr:
     @cached_property
     def is_mumu12_family(self):
         # 127.0.0.1:16384 + 32*n, assume 32 instances at max
-        return 16384 <= self.port <= 17408
+        if 16384 <= self.port <= 17408:
+            return True
+        # MuMu12 may assign a dynamic port outside 16384-17408 (e.g. when Windows excludes 16384-16466)
+        if self.serial.startswith('127.0.0.1:') and self.port > 0 \
+                and self.serial != '127.0.0.1:7555' \
+                and not self.is_ldplayer_bluestacks_family \
+                and not self.is_nox_family \
+                and not self.is_vmos:
+            if getattr(self.config, 'EmulatorInfo_Emulator', '') == 'MuMuPlayer12':
+                return True
+        return False
 
     @cached_property
     def is_mumu_family(self):

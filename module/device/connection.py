@@ -122,6 +122,7 @@ class Connection(ConnectionAttr):
         """
         super().__init__(config)
         if not self.is_over_http:
+            self.detect_mumu12_serial(write_config=True, allow_auto_single=False)
             self.detect_device()
 
         # Connect
@@ -138,6 +139,53 @@ class Connection(ConnectionAttr):
         logger.attr('Server', self.config.SERVER)
 
         self.check_mumu_app_keep_alive()
+
+    def _update_serial(self, new_serial: str, write_config: bool = True) -> bool:
+        """
+        Update active device serial, invalidate serial-dependent cached properties,
+        and optionally write back to config.
+
+        Returns:
+            bool: True if self.serial changed
+        """
+        if not new_serial:
+            return False
+        changed = (new_serial != self.serial)
+        old_serial = self.serial
+        self.serial = new_serial
+        if write_config and str(self.config.Emulator_Serial) != new_serial:
+            self.config.Emulator_Serial = new_serial
+        if not changed:
+            return False
+        for prop in (
+            'is_bluestacks4_hyperv',
+            'is_bluestacks5_hyperv',
+            'is_bluestacks_hyperv',
+            'is_wsa',
+            'port',
+            'is_mumu12_family',
+            'is_mumu_family',
+            'is_ldplayer_bluestacks_family',
+            'is_nox_family',
+            'is_vmos',
+            'is_emulator',
+            'is_network_device',
+            'is_local_network_device',
+            'is_over_http',
+            'is_chinac_phone_cloud',
+            'adb',
+            'u2',
+            'emulator_instance',
+        ):
+            del_cached_property(self, prop)
+        logger.info(f'Serial updated: {old_serial} -> {new_serial}')
+        return True
+
+    def detect_mumu12_serial(self, write_config: bool = True, allow_auto_single: bool = False):
+        """
+        Hook overridden by PlatformWindows to detect live MuMu12 ADB port.
+        """
+        return None
 
     @Config.when(DEVICE_OVER_HTTP=False)
     def adb_command(self, cmd, timeout=10):
@@ -801,7 +849,11 @@ class Connection(ConnectionAttr):
             # cannot connect to 127.0.0.1:55555:
             # No connection could be made because the target machine actively refused it. (10061)
             elif '(10061)' in msg:
-                # MuMu12 may switch serial if port is occupied
+                # MuMu12 may switch serial to a dynamic port if its default port is occupied or excluded by Windows
+                before = self.serial
+                detected = self.detect_mumu12_serial(write_config=True, allow_auto_single=False)
+                if detected and self.serial != before:
+                    continue
                 # Brute force connect nearby ports to handle serial switches
                 if self.is_mumu12_family:
                     before = self.serial
@@ -1089,14 +1141,25 @@ class Connection(ConnectionAttr):
 
         # Auto device detection
         if self.config.Emulator_Serial == 'auto':
-            if available.count == 0:
+            # If only MuMu12-like endpoints (or none) are listed, prefer live MuMu12 ADB port from MuMuManager
+            only_mumu_candidates = all(
+                d.serial == '127.0.0.1:7555'
+                or d.serial.startswith('emulator-')
+                or d.may_mumu12_family
+                for d in available
+            )
+            detected_mumu = None
+            if only_mumu_candidates:
+                detected_mumu = self.detect_mumu12_serial(write_config=True, allow_auto_single=True)
+            if detected_mumu:
+                logger.info(f'Auto device detection found MuMu12 device via MuMuManager: {detected_mumu}')
+            elif available.count == 0:
                 logger.critical('No available device found, auto device detection cannot work, '
                                 'please set an exact serial in Alas.Emulator.Serial instead of using "auto"')
                 raise RequestHumanTakeover
             elif available.count == 1:
                 logger.info(f'Auto device detection found only one device, using it')
-                self.config.Emulator_Serial = self.serial = available[0].serial
-                del_cached_property(self, 'adb')
+                self._update_serial(available[0].serial, write_config=True)
             elif available.count == 2 \
                     and available.select(serial='127.0.0.1:7555') \
                     and available.select(may_mumu12_family=True):
@@ -1104,8 +1167,7 @@ class Connection(ConnectionAttr):
                 # For MuMu12 serials like 127.0.0.1:7555 and 127.0.0.1:16384
                 # ignore 7555 use 16384
                 remain = available.select(may_mumu12_family=True).first_or_none()
-                self.config.Emulator_Serial = self.serial = remain.serial
-                del_cached_property(self, 'adb')
+                self._update_serial(remain.serial, write_config=True)
             else:
                 logger.critical('Multiple devices found, auto device detection cannot decide which to choose, '
                                 'please copy one of the available devices listed above to Alas.Emulator.Serial')

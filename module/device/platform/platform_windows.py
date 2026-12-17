@@ -1,12 +1,14 @@
 import ctypes
+import os
 import re
 import subprocess
+import typing as t
 
 from deploy.Windows.utils import DataProcessInfo
-from module.base.decorator import run_once
+from module.base.decorator import del_cached_property, run_once
 from module.base.timer import Timer
 from module.device.connection import AdbDeviceWithStatus
-from module.device.platform.platform_base import PlatformBase
+from module.device.platform.platform_base import PlatformBase, serial_to_id
 from module.device.platform.emulator_windows import Emulator, EmulatorInstance, EmulatorManager
 from module.logger import logger
 
@@ -41,6 +43,122 @@ def flash_window(hwnd, flash=True):
 
 
 class PlatformWindows(PlatformBase, EmulatorManager):
+    def _iter_mumu12_emulators(self) -> t.List[Emulator]:
+        """
+        Return candidate MuMuPlayer12 installations, preferring configured EmulatorInfo.path
+        to avoid unnecessary registry/process scans on startup.
+        """
+        info = self.emulator_info
+        if info.path and Emulator.path_to_type(info.path) == Emulator.MuMuPlayer12 and os.path.exists(info.path):
+            return [Emulator(info.path)]
+        return [emu for emu in self.all_emulators if emu == Emulator.MuMuPlayer12]
+
+    def detect_mumu12_serial(self, write_config: bool = True, allow_auto_single: bool = False) -> t.Optional[str]:
+        """
+        Detect live ADB serial of the configured MuMuPlayer12 instance via MuMuManager.exe
+        (falling back to VM config files if MuMuManager.exe is unavailable), and update
+        self.serial / config when the port has changed.
+
+        Returns:
+            str or None: Resolved MuMu12 serial if detected, otherwise None
+        """
+        if self.is_over_http or self.is_wsa or self.is_bluestacks_hyperv \
+                or self.is_local_network_device or self.is_chinac_phone_cloud:
+            return None
+
+        info = self.emulator_info
+        is_mumu_info = (
+            info.emulator == Emulator.MuMuPlayer12
+            or (bool(info.path) and Emulator.path_to_type(info.path) == Emulator.MuMuPlayer12)
+        )
+        is_mumu_serial = self.is_mumu12_family
+        is_auto_serial = (str(self.config.Emulator_Serial) == 'auto')
+
+        if not (is_mumu_info or is_mumu_serial or (allow_auto_single and is_auto_serial)):
+            return None
+        # Do not override non-MuMu serials (e.g. LDPlayer/Nox/USB phone) even if EmulatorInfo still says MuMuPlayer12
+        if not is_auto_serial and not self.serial.startswith('127.0.0.1:'):
+            return None
+        if not is_auto_serial and (
+                self.is_ldplayer_bluestacks_family or self.is_nox_family or self.is_vmos):
+            return None
+
+        mumu_emus = self._iter_mumu12_emulators()
+        if not mumu_emus:
+            return None
+
+        target_id = None
+        if info.name:
+            target_id = EmulatorInstance(serial='', name=info.name, path=mumu_emus[0].path).MuMuPlayer12_id
+        if target_id is None and not is_auto_serial:
+            target_id = serial_to_id(self.serial)
+
+        if target_id is not None:
+            live_matches = []
+            stopped_found = False
+            any_manager_data = False
+            for emu in mumu_emus:
+                mumu_info = emu.get_mumu12_instances_info()
+                if mumu_info:
+                    any_manager_data = True
+                if target_id in mumu_info:
+                    entry = mumu_info[target_id]
+                    if entry.get('serial'):
+                        live_matches.append(entry['serial'])
+                    else:
+                        stopped_found = True
+
+            if len(live_matches) == 1:
+                new_serial = live_matches[0]
+                if new_serial != self.serial:
+                    logger.info(f'MuMu12 live port detected for instance {target_id}: {self.serial} -> {new_serial}')
+                    self._update_serial(new_serial, write_config=write_config)
+                    del_cached_property(self, 'all_emulator_instances')
+                return new_serial
+
+            if stopped_found or any_manager_data:
+                return None
+
+            # Fallback to VM config files (.nemu / vm_config.json) when MuMuManager.exe failed
+            cfg_matches = []
+            for emu in mumu_emus:
+                for inst in emu._iter_mumu12_instances(mumu_info={}):
+                    if inst.MuMuPlayer12_id == target_id and inst.serial:
+                        cfg_matches.append(inst.serial)
+            if len(cfg_matches) == 1:
+                new_serial = cfg_matches[0]
+                if new_serial != self.serial:
+                    logger.info(f'MuMu12 config port detected for instance {target_id}: {self.serial} -> {new_serial}')
+                    self._update_serial(new_serial, write_config=write_config)
+                    del_cached_property(self, 'all_emulator_instances')
+                return new_serial
+            return None
+
+        # target_id is unknown (e.g. Serial="auto" or MuMu12 with non-standard port and empty EmulatorInfo.name)
+        if not (is_mumu_info or allow_auto_single):
+            return None
+        # When EmulatorInfo isn't explicitly MuMuPlayer12, refuse to guess if another emulator type is running
+        if not is_mumu_info:
+            for exe in self.iter_running_emulator():
+                if Emulator.path_to_type(exe) != Emulator.MuMuPlayer12:
+                    return None
+
+        running_serials = []
+        for emu in mumu_emus:
+            mumu_info = emu.get_mumu12_instances_info()
+            for entry in mumu_info.values():
+                if entry.get('serial') and (entry.get('is_android_started') or entry.get('is_process_started')):
+                    running_serials.append(entry['serial'])
+
+        if len(running_serials) == 1:
+            new_serial = running_serials[0]
+            if new_serial != self.serial:
+                logger.info(f'MuMu12 live port detected (single running instance): {self.serial} -> {new_serial}')
+                self._update_serial(new_serial, write_config=write_config)
+                del_cached_property(self, 'all_emulator_instances')
+            return new_serial
+        return None
+
     @classmethod
     def execute(cls, command):
         """
@@ -219,10 +337,11 @@ class PlatformWindows(PlatformBase, EmulatorManager):
         logger.hr('Emulator start', level=2)
         current_window = get_focused_window()
         serial = self.emulator_instance.serial
+        is_mumu12 = (self.emulator_instance == Emulator.MuMuPlayer12)
         logger.info(f'Current window: {current_window}')
 
         def adb_connect():
-            m = self.adb_client.connect(self.serial)
+            m = self.adb_client.connect(serial)
             if 'connected' in m:
                 # Connected to 127.0.0.1:59865
                 # Already connected to 127.0.0.1:59865
@@ -247,6 +366,7 @@ class PlatformWindows(PlatformBase, EmulatorManager):
             logger.info(f'Found azurlane packages: {m}')
 
         interval = Timer(0.5).start()
+        mumu_refresh = Timer(2)
         timeout = Timer(180).start()
         new_window = 0
         while 1:
@@ -279,6 +399,15 @@ class PlatformWindows(PlatformBase, EmulatorManager):
                     adb_connect()
                     continue
             else:
+                # Refresh MuMu12 live port during startup in case a dynamic port was assigned
+                if is_mumu12 and mumu_refresh.reached():
+                    mumu_refresh.reset()
+                    detected = self.detect_mumu12_serial(write_config=True, allow_auto_single=False)
+                    if detected and detected != serial:
+                        logger.info(f'MuMu12 serial switched during startup: {serial} -> {detected}')
+                        serial = detected
+                    elif serial != self.serial:
+                        self._update_serial(serial, write_config=True)
                 # Try to connect
                 adb_connect()
                 continue

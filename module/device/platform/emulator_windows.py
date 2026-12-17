@@ -1,6 +1,8 @@
 import codecs
+import json
 import os
 import re
+import subprocess
 import typing as t
 import winreg
 from dataclasses import dataclass
@@ -205,6 +207,141 @@ class Emulator(EmulatorBase):
         except FileNotFoundError:
             return ''
 
+    @staticmethod
+    def mumu_vm_config_to_serial(file: str) -> str:
+        """
+        Read ADB forward host_port from MuMu12 configs/vm_config.json.
+
+        Args:
+            file: Path to vm_config.json
+
+        Returns:
+            str: serial such as `127.0.0.1:16448`, or '' if unavailable
+        """
+        try:
+            with open(file, 'r', encoding='utf-8', errors='ignore') as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return ''
+        if not isinstance(data, dict):
+            return ''
+        adb_cfg = (
+            data.get('vm', {})
+            .get('nat', {})
+            .get('port_forward', {})
+            .get('adb', {})
+        )
+        if not isinstance(adb_cfg, dict):
+            return ''
+        port = adb_cfg.get('host_port')
+        try:
+            port_int = int(port)
+        except (TypeError, ValueError):
+            return ''
+        if 1 <= port_int <= 65535:
+            return f'127.0.0.1:{port_int}'
+        return ''
+
+    @staticmethod
+    def parse_mumu12_manager_info(output: str) -> t.Dict[int, dict]:
+        """
+        Parse JSON output from `MuMuManager.exe info -v all`.
+
+        Supports both multi-instance dict (`{"1": {...}, "2": {...}}`)
+        and single-instance flat dict (`{"index": "0", "adb_port": 16384, ...}`).
+
+        Returns:
+            dict[int, dict]: Mapping from instance index to normalized info dict
+        """
+        if not output:
+            return {}
+        text = output.strip()
+        start = text.find('{')
+        end = text.rfind('}')
+        if start == -1 or end == -1 or end < start:
+            return {}
+        try:
+            raw = json.loads(text[start:end + 1])
+        except ValueError:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+
+        if 'index' in raw or 'adb_port' in raw or 'is_android_started' in raw:
+            entries = [(raw.get('index', '0'), raw)]
+        else:
+            entries = list(raw.items())
+
+        result = {}
+        for key, item in entries:
+            if not isinstance(item, dict):
+                continue
+            idx_raw = item.get('index', key)
+            try:
+                idx = int(idx_raw)
+            except (TypeError, ValueError):
+                continue
+            host = str(item.get('adb_host_ip') or '127.0.0.1').strip() or '127.0.0.1'
+            port_raw = item.get('adb_port')
+            port = None
+            serial = ''
+            if port_raw is not None and not isinstance(port_raw, bool):
+                try:
+                    port_int = int(port_raw)
+                    if 1 <= port_int <= 65535:
+                        port = port_int
+                        serial = f'{host}:{port_int}'
+                except (TypeError, ValueError):
+                    pass
+            result[idx] = {
+                'index': idx,
+                'name': str(item.get('name') or ''),
+                'adb_host_ip': host,
+                'adb_port': port,
+                'serial': serial,
+                'is_android_started': bool(item.get('is_android_started', False)),
+                'is_process_started': bool(item.get('is_process_started', False)),
+            }
+        return result
+
+    def get_mumu12_instances_info(self, timeout: float = 5.0) -> t.Dict[int, dict]:
+        """
+        Query live instance info from MuMuManager.exe (`info -v all`).
+
+        Returns:
+            dict[int, dict]: Mapping from instance index to info dict, or {} on failure
+        """
+        if self != Emulator.MuMuPlayer12:
+            return {}
+        manager = Emulator.single_to_console(self.path)
+        if not manager or not manager.lower().endswith('mumumanager.exe') or not os.path.exists(manager):
+            return {}
+        kwargs = {
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+            'stdin': subprocess.DEVNULL,
+            'timeout': timeout,
+        }
+        create_no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        if create_no_window:
+            kwargs['creationflags'] = create_no_window
+        try:
+            proc = subprocess.run([manager, 'info', '-v', 'all'], **kwargs)
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        raw_out = proc.stdout or b''
+        if isinstance(raw_out, bytes):
+            for encoding in ('utf-8', 'gbk'):
+                try:
+                    text = raw_out.decode(encoding)
+                except UnicodeDecodeError:
+                    continue
+                parsed = Emulator.parse_mumu12_manager_info(text)
+                if parsed:
+                    return parsed
+            return Emulator.parse_mumu12_manager_info(raw_out.decode('utf-8', errors='ignore'))
+        return Emulator.parse_mumu12_manager_info(str(raw_out))
+
     def iter_instances(self):
         """
         Yields:
@@ -300,27 +437,7 @@ class Emulator(EmulatorBase):
                             path=self.path,
                         )
         elif self == Emulator.MuMuPlayer12:
-            # vms/MuMuPlayer-12.0-0
-            for folder in self.list_folder('../vms', is_dir=True):
-                for file in iter_folder(folder, ext='.nemu'):
-                    serial = Emulator.vbox_file_to_serial(file)
-                    name = os.path.basename(folder)
-                    if serial:
-                        yield EmulatorInstance(
-                            serial=serial,
-                            name=name,
-                            path=self.path,
-                        )
-                    # Fix for MuMu12 v4.0.4, default instance of which has no forward record in vbox config
-                    else:
-                        instance = EmulatorInstance(
-                            serial=serial,
-                            name=name,
-                            path=self.path,
-                        )
-                        if instance.MuMuPlayer12_id:
-                            instance.serial = f'127.0.0.1:{16384 + 32 * instance.MuMuPlayer12_id}'
-                            yield instance
+            yield from self._iter_mumu12_instances()
         elif self == Emulator.MEmuPlayer:
             # ./MemuHyperv VMs/{name}/{name}.memu
             for folder in self.list_folder('./MemuHyperv VMs', is_dir=True):
@@ -332,6 +449,44 @@ class Emulator(EmulatorBase):
                             name=os.path.basename(folder),
                             path=self.path,
                         )
+
+    def _iter_mumu12_instances(self, mumu_info: t.Optional[t.Dict[int, dict]] = None):
+        """
+        Iterate MuMuPlayer12 VM instances, preferring live ports from MuMuManager.exe
+        and falling back to .nemu / configs/vm_config.json.
+        """
+        if mumu_info is None:
+            mumu_info = self.get_mumu12_instances_info()
+        for folder in self.list_folder('../vms', is_dir=True):
+            name = os.path.basename(folder)
+            instance = EmulatorInstance(
+                serial='',
+                name=name,
+                path=self.path,
+            )
+            instance_id = instance.MuMuPlayer12_id
+            serial = ''
+            # Prefer live ADB port reported by MuMuManager.exe
+            if instance_id is not None and instance_id in mumu_info:
+                serial = mumu_info[instance_id].get('serial', '')
+            # Fallback to .nemu config file
+            if not serial:
+                for file in iter_folder(folder, ext='.nemu'):
+                    serial = Emulator.vbox_file_to_serial(file)
+                    if serial:
+                        break
+            # Fallback to configs/vm_config.json (some stopped MuMu12 v5 VMs have no .nemu)
+            if not serial:
+                serial = Emulator.mumu_vm_config_to_serial(
+                    os.path.join(folder, 'configs', 'vm_config.json')
+                )
+            if serial:
+                instance.serial = serial
+                yield instance
+            # Fix for MuMu12 v4.0.4, default instance of which has no forward record in vbox config
+            elif instance_id is not None:
+                instance.serial = f'127.0.0.1:{16384 + 32 * instance_id}'
+                yield instance
 
     def iter_adb_binaries(self) -> t.Iterable[str]:
         """
