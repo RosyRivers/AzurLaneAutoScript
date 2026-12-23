@@ -315,7 +315,11 @@ def test_mumu12_name_to_id():
     assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayer-15.0-2') == 2
     assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayer-12.0-1') == 1
     assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayerGlobal-12.0-3') == 3
+    assert EmulatorInstanceBase.mumu12_name_to_id('MuMuPlayerGlobal-15.0-3') == 3
     assert EmulatorInstanceBase.mumu12_name_to_id('YXArkNights-12.0-4') == 4
+    assert EmulatorInstanceBase.mumu12_name_to_id('YXArkNights-15.0-4') == 4
+    assert EmulatorInstanceBase.mumu12_name_to_id('EGTapTap-12.0-1') == 1
+    assert EmulatorInstanceBase.mumu12_name_to_id('EGTapTap-15.0-5') == 5
     assert EmulatorInstanceBase.mumu12_name_to_id('Pie64') is None
     assert EmulatorInstanceBase.mumu12_name_to_id('') is None
     assert EmulatorInstanceBase.mumu12_name_to_id(None) is None
